@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import React from 'react';
-import { render } from '@testing-library/react-native';
+import { fireEvent, render } from '@testing-library/react-native';
 jest.mock('react-native/Libraries/Animated/NativeAnimatedHelper', () => ({}), {
   virtual: true,
 });
@@ -14,7 +14,10 @@ jest.mock(
     const Text = React.forwardRef((props: any, ref) =>
       React.createElement('span', { ...props, ref }, props.children),
     );
-    const StyleSheet = { create: (styles: any) => styles };
+    const StyleSheet = {
+      create: (styles: any) => styles,
+      flatten: (style: unknown) => style,
+    };
     class AnimatedValue {
       private _value: number;
       constructor(value: number) {
@@ -48,6 +51,7 @@ jest.mock(
       Animated,
       LayoutAnimation,
       UIManager,
+      Pressable: View,
       View,
       Text,
       StyleSheet,
@@ -97,11 +101,13 @@ jest.mock('../WindowKitProvider', () => ({
 }));
 
 import WindowView from '../WindowView';
+import { getWindowOverlaps, OverlapHint } from '../OverlapHint';
 import { useWindowKit } from '../WindowKitProvider';
 import { type WindowKitActions, type WindowData } from '../../types/windows';
 
 jest.mock('../Window', () => {
   const comparator = (prev: any, next: any) =>
+    prev.overlapMask === next.overlapMask &&
     prev.styleConfig === next.styleConfig &&
     prev.renderContent === next.renderContent &&
     prev.renderContentVersion === next.renderContentVersion &&
@@ -146,6 +152,7 @@ const mockUseWindowKit = useWindowKit as jest.MockedFunction<
 const baseActions: WindowKitActions<WindowData> = {
   setWindows: jest.fn(),
   focusWindow: jest.fn(),
+  togglePin: jest.fn(),
   moveWindow: jest.fn(),
   resizeWindow: jest.fn(),
   setMode: jest.fn(),
@@ -354,5 +361,83 @@ describe('WindowView memoization', () => {
     expect(renderHeader).toHaveBeenCalledWith(
       expect.objectContaining({ closeButtonEnabled: true }),
     );
+  });
+});
+
+describe('window overlap', () => {
+  const back = { id: 'back', x: 10, y: 10, width: 100, height: 100, zIndex: 1 };
+  const left = { ...back, id: 'left', width: 60, zIndex: 2 };
+  const right = { ...back, id: 'right', x: 70, width: 40, zIndex: 3 };
+
+  it('keeps focus controls independent of fading and hides both when locked', () => {
+    const windows = [back, { ...back, id: 'front', zIndex: 2 }];
+    const state = createState(windows);
+    mockUseWindowKit.mockReturnValue({ state, actions: baseActions });
+    const renderWindowContent = () => null;
+    const view = render(
+      <WindowView renderWindowContent={renderWindowContent} />,
+    );
+    const label = 'Bring back to front';
+    const front = () => view.UNSAFE_getByProps({ displayZIndex: 2 }).props;
+    expect(front()['overlapMask']).toBeTruthy();
+    fireEvent.press(view.getByLabelText(label));
+    expect(baseActions.focusWindow).toHaveBeenCalledWith('back');
+    view.rerender(
+      <WindowView
+        renderWindowContent={renderWindowContent}
+        overlapFocusEnabled={false}
+      />,
+    );
+    expect(front()['overlapMask']).toBeTruthy();
+    expect(view.queryByLabelText(label)).toBeNull();
+    view.rerender(
+      <WindowView
+        renderWindowContent={renderWindowContent}
+        overlapHintsEnabled={false}
+      />,
+    );
+    expect(front()['overlapMask']).toBeUndefined();
+    expect(view.getByLabelText(label)).toBeTruthy();
+    expect(view.UNSAFE_getByType(OverlapHint).props['showOutline']).toBe(false);
+    mockUseWindowKit.mockReturnValue({
+      state: createState([back, left]),
+      actions: baseActions,
+    });
+    view.rerender(
+      <WindowView
+        renderWindowContent={renderWindowContent}
+        overlapHintsEnabled={false}
+      />,
+    );
+    expect(view.queryByLabelText(label)).toBeNull();
+    mockUseWindowKit.mockReturnValue({
+      state: { ...state, mode: 'locked' },
+      actions: baseActions,
+    });
+    view.rerender(<WindowView renderWindowContent={renderWindowContent} />);
+    expect(front()['overlapMask']).toBeUndefined();
+    expect(view.queryByLabelText(label)).toBeNull();
+  });
+
+  it('distinguishes partial overlap, a gap and complete coverage by multiple windows', () => {
+    expect(getWindowOverlaps([back, left], true).covered.size).toBe(0);
+    expect(getWindowOverlaps([back, left], false).covered.has('back')).toBe(
+      true,
+    );
+    expect(
+      getWindowOverlaps([back, left, { ...right, y: 11 }], true).covered.size,
+    ).toBe(0);
+    const hints = getWindowOverlaps([right, back, left], true);
+    expect([...hints.hiddenCenters]).toEqual(['back']);
+    expect([...hints.masks.keys()]).toEqual(['left', 'right']);
+  });
+
+  it('uses paint order within one layer and excludes fixed backgrounds', () => {
+    const pinned = { ...back, id: 'pinned', alwaysOnTop: true };
+    const peer = { ...pinned, id: 'peer' };
+    const base = { ...back, id: 'base', alwaysVisible: true };
+    const hints = getWindowOverlaps([base, back, pinned, peer], true);
+    expect([...hints.covered.keys()]).toEqual(['pinned']);
+    expect([...hints.masks.keys()]).toEqual(['peer']);
   });
 });

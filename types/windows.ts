@@ -13,6 +13,7 @@ export type WindowData = {
   // can pin a window to a fixed layer (e.g. a back-layer camera). activeId
   // still updates so border/active styling continues to work.
   alwaysVisible?: boolean;
+  alwaysOnTop?: boolean;
   windowStyle?: Partial<
     Pick<
       WindowStyle,
@@ -58,6 +59,7 @@ export type WindowKitState<T extends WindowData = WindowData> = {
 export type WindowKitActions<T extends WindowData = WindowData> = {
   setWindows: (windows: T[]) => void;
   focusWindow: (id: string) => void;
+  togglePin: (id: string) => void;
   moveWindow: (id: string, x: number, y: number) => void;
   resizeWindow: (
     id: string,
@@ -127,6 +129,11 @@ export type SnapStyle = {
   borderColor?: string;
   backgroundColor?: string;
   offset?: number;
+};
+
+export type OverlapStyle = {
+  borderColor?: string;
+  backgroundColor?: string;
 };
 
 export type HintStyle = {

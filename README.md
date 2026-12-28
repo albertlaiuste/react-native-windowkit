@@ -1,8 +1,16 @@
 # react-native-windowkit
 
+[![npm version](https://img.shields.io/npm/v/react-native-windowkit.svg)](https://www.npmjs.com/package/react-native-windowkit)
+
 ![Demo](docs/videos/demo.gif)
 
 Lightweight window management primitives for React Native. Drag, resize, snap, and manage focus/z-index with your own window data.
+
+## What's new in 1.1.0
+
+- Find fully covered windows and bring them forward while editing a layout.
+- Pin windows above ordinary windows and change focus within each layer.
+- Use Worklets for gesture callbacks. Upgrading from 1.0.0 requires React 19, React Native 0.78 or later with the New Architecture, Reanimated 4.1 or later and compatible Worklets. See [peer dependencies](#peer-dependencies) for the full list and Expo setup.
 
 ## Table of contents
 
@@ -25,7 +33,7 @@ Lightweight window management primitives for React Native. Drag, resize, snap, a
 
 ## Installation
 
-This package assumes you already have React Native, Reanimated, and Gesture Handler set up in your app.
+This package assumes you already have React Native, Reanimated, Worklets, and Gesture Handler set up in your app.
 
 ```bash
 yarn add react-native-windowkit
@@ -33,18 +41,22 @@ yarn add react-native-windowkit
 
 ### Peer dependencies
 
-- `react` >= 18
-- `react-native` >= 0.72
-- `react-native-gesture-handler` >= 2.0.0
-- `react-native-reanimated` >= 3.0.0
+- `react` >= 19
+- `react-native` >= 0.78
+- `react-native-gesture-handler` >= 2.26.0
+- `react-native-reanimated` >= 4.1.0
+- `react-native-worklets` >= 0.5.0
 
-Ensure your Babel config includes the Reanimated plugin and that Gesture Handler is properly installed/initialized as in the upstream docs.
-
-If you're on Reanimated 4, also install `react-native-worklets` (a separate peer dep of Reanimated 4 — your app needs it directly):
+Use the New Architecture and choose [compatible Reanimated and Worklets versions](https://docs.swmansion.com/react-native-reanimated/docs/guides/compatibility/). Configure the Worklets Babel plugin and wrap your app in `GestureHandlerRootView`. In Expo, let the SDK choose the native package versions.
 
 ```bash
-yarn add react-native-worklets
+npx expo install react-native-gesture-handler react-native-reanimated react-native-worklets
 ```
+
+| Example stack | React | React Native | Gesture Handler | Reanimated | Worklets |
+| --- | --- | --- | --- | --- | --- |
+| Expo SDK 58 | 19.3.0 | 0.88.2 | 3.3.0 | 4.7.1 | 0.13.3 |
+| React Native 0.89 | 19.3.1 | 0.89.1 | 3.5.2 | 4.9.0 | 0.15.0 |
 
 ## Quick start
 
@@ -156,7 +168,7 @@ function Controls() {
 
 ### Rendering performance
 
-Wrap `renderWindowContent` and `renderHeader` in `useCallback` so their identity is stable across renders. An inline arrow forces every window to re-render its content whenever the parent renders:
+`renderWindowContent` and `renderHeader` are treated as render props. If their identity changes every render (e.g., inline functions), every window re-renders. Keep them stable with `useCallback` (or a memoized component) to avoid unnecessary work:
 
 ```tsx
 const renderWindowContent = useCallback(
@@ -195,7 +207,7 @@ See [`WindowData`](#windowdata) for the full property list.
 
 ## Custom layout with `Window`
 
-Build your own layout (grid, split view, etc.) but reuse the gestures/handles:
+`WindowView` manages pin layers automatically. For a custom layout, sort windows by layer and focus order, then pass the resulting rank as `displayZIndex`. The stored `zIndex` still tracks focus within each layer.
 
 ```tsx
 import { Window, useWindowKit } from 'react-native-windowkit';
@@ -208,9 +220,13 @@ function CustomLayout() {
 
   return (
     <>
-      {windows.map((win) => (
+      {[...windows].sort((a, b) =>
+        Number(!!a.alwaysOnTop) - Number(!!b.alwaysOnTop) || a.zIndex - b.zIndex
+      ).map((win, index) => (
         <Window
           key={win.id}
+          displayZIndex={index + 1}
+          renderContentVersion={0}
           window={win}
           isActive={activeId === win.id}
           isUnlocked={true}
@@ -237,6 +253,7 @@ function CustomLayout() {
 | `x` / `y` | `number` | **Required.** Window position in canvas coordinates. |
 | `width` / `height` | `number` | **Required.** Window size. |
 | `zIndex` | `number` | **Required.** Stacking order. Bumped automatically by `focusWindow` on drag/resize start. |
+| `alwaysOnTop` | `boolean` | Defaults to `false`. Pinned windows stay above ordinary windows, including when locked. Focus raises a window within its own layer. |
 | `alwaysVisible` | `boolean` | When `true`, the window is rendered at the back layer (visual `zIndex: 0`) and `focusWindow` leaves it there — drag/resize/click never raises it. `activeId` still updates so border/active styling continues to work. The stored `zIndex` value is preserved so toggling `alwaysVisible` back off restores the previous stacking. Use it for windows that act as a fixed background layer (e.g. a camera feed sitting under telemetry overlays); multiple windows can be `alwaysVisible` at the same time. |
 | `windowStyle` | `Partial<WindowStyle>` | Per-window visual overrides (see [Styling](#windowstyle-per-window-overrides)). |
 
@@ -262,19 +279,25 @@ function CustomLayout() {
 | --- | --- | --- |
 | `renderWindowContent` | `(window) => ReactNode` | **Required.** Renders window content. |
 | `renderWindowContentPlaceholder` | `ReactNode \| () => ReactNode` | Optional UI when there are no windows. |
+| `renderPinButton` | `(window, toggle) => ReactNode` | Optional pin control. Render an absolutely positioned button that calls `toggle`. Only shown in unlocked mode for windows outside the fixed background layer. |
 | `renderHeader` | `(props) => ReactNode` | Custom header renderer. Receives `{ window, isActive, closeButtonEnabled, onClose }`. |
 | `style` | `ViewStyle` | Container style for the `WindowView` wrapper. |
 | `canvasStyle` | `ViewStyle` | Style for the inner canvas area. |
 | `animations` | `{ entering?, exiting?, snap? }` | Animation overrides for window enter/exit and snap preview. |
 | `config` | `WindowKitConfig` | Behavior overrides (see Configuration table). |
+| `overlapHintsEnabled` | `boolean \| 'hidden'` | In unlocked mode, `'hidden'` (default) shows hints only when other windows completely cover a window. Use `true` for any overlap or `false` to disable passive hints. |
+| `overlapFocusEnabled` | `boolean` | Defaults to `true`. In unlocked mode, highlight eligible rear windows on hover. Show a bring-to-front button for fully hidden windows and, in any-overlap mode, for windows with a covered center. |
 | `windowStyles` | `WindowStylesInput` | Visual overrides (see Styling table). |
 | `onCloseWindow` | `(id: string) => void` | Override the default close behavior. |
+
+By default, even a partially visible window needs no hint. Hover over the stacked-window button to see a hidden window’s full bounds. With `overlapHintsEnabled={true}`, hovering over the exposed part of a rear window also highlights it. Click or tap the button to raise it. When several windows share a center, repeated presses cycle through the stack. The button and highlight are independent of passive hints. Customize the highlight with `windowStyles.overlap.borderColor` and `windowStyles.overlap.backgroundColor`. Hints compare windows in the same layer. Move or unpin a higher-layer window to reveal an ordinary window beneath it. Fixed background windows (`alwaysVisible`) do not participate. Locked mode and existing drag and resize gestures are unchanged.
 
 ### `Window`
 
 | Property | Type | Description |
 | --- | --- | --- |
 | `window` | `WindowData` | Window state (id/rect/zIndex/style). |
+| `displayZIndex` | `number` | Visual stacking rank. Defaults to the stored `zIndex`. Fixed backgrounds always render at zero. |
 | `canvasSize` | `CanvasSize \| null` | Canvas bounds for clamping. |
 | `isActive` | `boolean` | Whether the window is active/focused. |
 | `isUnlocked` | `boolean` | Whether the window is in unlocked mode. |
@@ -315,7 +338,8 @@ Returns `{ state, actions }` from the nearest `WindowKitProvider`.
 | Action | Signature | Description |
 | --- | --- | --- |
 | `setWindows` | `(windows: WindowData[]) => void` | Replace windows array. |
-| `focusWindow` | `(id: string) => void` | Focus and bring window to front. Skips the z-index bump when the target window has `alwaysVisible: true` (the window stays pinned at the back layer). |
+| `togglePin` | `(id: string) => void` | Toggle `alwaysOnTop` and focus the window in its new layer. Fixed background windows stay in place. |
+| `focusWindow` | `(id: string) => void` | Focus and bring a window to the front of its layer. Skips the z-index bump when the target window has `alwaysVisible: true` (the window stays pinned at the back layer). |
 | `moveWindow` | `(id: string, x: number, y: number) => void` | Move a window. |
 | `resizeWindow` | `(id: string, rect) => void` | Resize a window. |
 | `setMode` | `(mode: 'locked' \| 'unlocked') => void` | Set mode. |

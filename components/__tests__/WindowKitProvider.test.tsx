@@ -41,7 +41,9 @@ const renderProvider = (
 
   act(() => {
     create(
-      <WindowKitProvider windows={windows} windowOverrides={windowOverrides}>
+      <WindowKitProvider
+        windows={windows}
+        {...(windowOverrides && { windowOverrides })}>
         <Capture onValue={onValue} />
       </WindowKitProvider>,
     );
@@ -65,6 +67,34 @@ describe('WindowKitProvider focusWindow', () => {
 
   afterAll(() => {
     consoleErrorSpy.mockRestore();
+  });
+
+  it('remembers explicit pin choices over a default and respects the back layer', () => {
+    const handle = renderProvider(
+      [
+        makeWindow({ id: 'gauge' }),
+        makeWindow({ id: 'panel' }),
+        makeWindow({ id: 'base', alwaysVisible: true }),
+      ],
+      (win) =>
+        win.id === 'gauge'
+          ? { alwaysOnTop: win.alwaysOnTop ?? true }
+          : undefined,
+    );
+    expect(handle.current.state.windows[0]?.alwaysOnTop).toBe(true);
+    act(() => {
+      handle.current.actions.togglePin('gauge');
+      handle.current.actions.togglePin('panel');
+      handle.current.actions.togglePin('base');
+    });
+    expect(handle.current.state.windows.map((win) => win.alwaysOnTop)).toEqual([
+      false,
+      true,
+      undefined,
+    ]);
+    expect(handle.current.state.activeId).toBe('panel');
+    act(() => handle.current.actions.focusWindow('gauge'));
+    expect(handle.current.state.windows[0]?.alwaysOnTop).toBe(false);
   });
 
   it('raises a regular window above its peers on focus', () => {

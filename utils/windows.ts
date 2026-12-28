@@ -10,6 +10,7 @@ import {
 } from '../constants/windows';
 import {
   type HandleStyle,
+  type OverlapStyle,
   type HeaderStyle,
   type ShadowStyle,
   type SnapStyle,
@@ -23,6 +24,7 @@ type ResolvedWindowStyle = typeof WINDOW_STYLE_DEFAULTS &
 
 export type WindowStylesInput = {
   window?: WindowStyle;
+  overlap?: OverlapStyle;
   snap?: SnapStyle;
   hint?: HintStyle;
   handle?: HandleStyle;

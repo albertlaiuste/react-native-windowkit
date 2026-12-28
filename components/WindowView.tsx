@@ -21,6 +21,7 @@ import Animated, {
   useSharedValue,
 } from 'react-native-reanimated';
 import Window from './Window';
+import { getWindowOverlaps, OverlapHint } from './OverlapHint';
 import WorkletContext from './WorkletContext';
 import { useWindowKit } from './WindowKitProvider';
 import {
@@ -37,12 +38,6 @@ import {
 import { HINT_BEHAVIOR_DEFAULTS } from '../constants/windows';
 import useSnapPreview, { type SnapSpringConfig } from '../hooks/useSnapPreview';
 import {
-  type HandleStyle,
-  type HeaderStyle,
-  type ShadowStyle,
-  type SnapStyle,
-  type HintStyle,
-  type WindowStyle,
   type WindowInteraction,
   type WindowData,
   type RenderHeaderProps,
@@ -61,6 +56,7 @@ import {
 
 type WindowViewProps<T extends WindowData> = {
   renderWindowContent: (window: T) => ReactNode;
+  renderPinButton?: (window: T, toggle: () => void) => ReactNode;
   renderWindowContentPlaceholder?: ReactNode | (() => ReactNode);
   renderHeader?: (props: RenderHeaderProps<T>) => ReactNode;
   style?: ViewStyle;
@@ -72,18 +68,14 @@ type WindowViewProps<T extends WindowData> = {
     snap?: SnapSpringConfig;
   };
   config?: WindowKitConfig;
-  windowStyles?: {
-    window?: WindowStyle;
-    snap?: SnapStyle;
-    hint?: HintStyle;
-    handle?: HandleStyle;
-    header?: HeaderStyle;
-    shadow?: ShadowStyle;
-  };
+  overlapHintsEnabled?: boolean | 'hidden';
+  overlapFocusEnabled?: boolean;
+  windowStyles?: WindowStylesInput;
 };
 
 function WindowView<T extends WindowData>({
   renderWindowContent,
+  renderPinButton,
   renderWindowContentPlaceholder,
   renderHeader,
   style,
@@ -91,6 +83,8 @@ function WindowView<T extends WindowData>({
   animations,
   config,
   windowStyles,
+  overlapHintsEnabled = 'hidden',
+  overlapFocusEnabled = true,
   onCloseWindow,
 }: WindowViewProps<T>) {
   const {
@@ -98,6 +92,7 @@ function WindowView<T extends WindowData>({
     actions: {
       setWindows,
       focusWindow,
+      togglePin,
       moveWindow,
       resizeWindow,
       setSnapEnabled,
@@ -254,10 +249,7 @@ function WindowView<T extends WindowData>({
   );
 
   const resolvedStyles = useMemo(() => {
-    const cache = resolveWindowStyles(
-      windowStyles as WindowStylesInput | undefined,
-      stylesCacheRef.current,
-    );
+    const cache = resolveWindowStyles(windowStyles, stylesCacheRef.current);
     stylesCacheRef.current = cache;
     return cache.resolved;
   }, [windowStyles]);
@@ -271,6 +263,30 @@ function WindowView<T extends WindowData>({
     () => windows.map((win) => applyWindowStyleDefaults(win)),
     [applyWindowStyleDefaults, windows],
   );
+
+  // Reserve one slot above each layer for its overlap hints. Persist only
+  // the original focus order so switching layers never compounds offsets.
+  const pinned = windowsWithDefaults
+    .filter((win) => win.alwaysOnTop && !win.alwaysVisible)
+    .sort((a, b) => a.zIndex - b.zIndex);
+  const pinnedOrder = new Map(
+    pinned.map((win, index) => [win.id, zCounter + 2 + index]),
+  );
+  const guideZ = (pinnedOrder.get(interaction?.id ?? '') ?? zCounter) - 1;
+
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const canFocusBehind = mode === 'unlocked' && overlapFocusEnabled;
+  const overlaps =
+    mode === 'unlocked' && (overlapHintsEnabled || overlapFocusEnabled)
+      ? getWindowOverlaps(windowsWithDefaults, overlapHintsEnabled !== true)
+      : null;
+
+  const hoveredBehind = hoveredId !== null && overlaps?.covered.has(hoveredId);
+  useEffect(() => {
+    if (!canFocusBehind || interaction || !hoveredBehind) {
+      setHoveredId(null);
+    }
+  }, [canFocusBehind, interaction, hoveredBehind]);
 
   const windowsSv = useSharedValue<WindowData[]>(windowsWithDefaults);
   const canvasSizeSv = useSharedValue<CanvasSize | null>(canvasSize);
@@ -348,12 +364,15 @@ function WindowView<T extends WindowData>({
   }, [hintGuidesSv, hintTargetSv]);
 
   useEffect(() => {
-    if (mode !== 'unlocked') {
+    if (
+      mode !== 'unlocked' ||
+      (interaction && !windows.some((win) => win.id === interaction.id))
+    ) {
       setInteraction(null);
       clearSnapTarget();
       clearHintTarget();
     }
-  }, [mode, clearSnapTarget, clearHintTarget]);
+  }, [mode, interaction, windows, clearSnapTarget, clearHintTarget]);
 
   useEffect(() => {
     if (
@@ -470,6 +489,7 @@ function WindowView<T extends WindowData>({
       string,
       {
         onFocus: () => void;
+        onTogglePin: () => void;
         onMove: (x: number, y: number) => void;
         onResize: (
           window: Partial<Pick<T, 'x' | 'y' | 'width' | 'height'>>,
@@ -487,6 +507,7 @@ function WindowView<T extends WindowData>({
 
       const created = {
         onFocus: () => focusWindow(id),
+        onTogglePin: () => togglePin(id),
         onMove: (x: number, y: number) => moveWindow(id, x, y),
         onResize: (window: Partial<Pick<T, 'x' | 'y' | 'width' | 'height'>>) =>
           resizeWindow(id, window),
@@ -495,7 +516,7 @@ function WindowView<T extends WindowData>({
       handlerCache.current.set(id, created);
       return created;
     },
-    [focusWindow, moveWindow, resizeWindow],
+    [focusWindow, togglePin, moveWindow, resizeWindow],
   );
 
   const handleRelease = useCallback(
@@ -633,9 +654,22 @@ function WindowView<T extends WindowData>({
             <Window
               key={win.id}
               window={win}
+              displayZIndex={pinnedOrder.get(win.id) ?? win.zIndex}
+              renderPinButton={renderPinButton}
+              onTogglePin={getHandlers(win.id).onTogglePin}
               canvasSize={canvasSize}
               isActive={activeId === win.id || interaction?.id === win.id}
               isUnlocked={mode === 'unlocked'}
+              overlapMask={
+                overlapHintsEnabled && !interaction
+                  ? overlaps?.masks.get(win.id)
+                  : undefined
+              }
+              onOverlapHover={
+                canFocusBehind && overlaps?.covered.has(win.id)
+                  ? setHoveredId
+                  : undefined
+              }
               shadowEnabled={
                 resolvedShadowMode === true
                   ? true
@@ -671,6 +705,35 @@ function WindowView<T extends WindowData>({
               renderHeaderVersion={renderHeaderVersionRef.current}
             />
           ))}
+          {!interaction &&
+            overlaps &&
+            Array.from(overlaps.covered.values())
+              .reverse()
+              .map((win) => {
+                const highlighted = canFocusBehind && hoveredId === win.id;
+                const showTarget =
+                  canFocusBehind && overlaps.hiddenCenters.has(win.id);
+                if (!overlapHintsEnabled && !highlighted && !showTarget) {
+                  return null;
+                }
+                return (
+                  <OverlapHint
+                    key={win.id}
+                    window={win}
+                    zIndex={
+                      win.alwaysOnTop
+                        ? zCounter + pinned.length + 2
+                        : zCounter + 1
+                    }
+                    style={windowStyles?.overlap}
+                    highlighted={highlighted}
+                    showOutline={!!overlapHintsEnabled || highlighted}
+                    showTarget={showTarget}
+                    onHover={setHoveredId}
+                    onFocus={getHandlers(win.id).onFocus}
+                  />
+                );
+              })}
           {resolvedHintConfig.enabled && (
             <>
               <Animated.View
@@ -679,7 +742,7 @@ function WindowView<T extends WindowData>({
                   viewStyles.hintGuide,
                   hintGuideBaseStyle,
                   horizontalHintStyle,
-                  { zIndex: zCounter - 1 },
+                  { zIndex: guideZ },
                 ]}
               />
               <Animated.View
@@ -688,7 +751,7 @@ function WindowView<T extends WindowData>({
                   viewStyles.hintGuide,
                   hintGuideBaseStyle,
                   verticalHintStyle,
-                  { zIndex: zCounter - 1 },
+                  { zIndex: guideZ },
                 ]}
               />
             </>
@@ -704,7 +767,7 @@ function WindowView<T extends WindowData>({
                   borderWidth: resolvedStyles.snap.borderWidth,
                   borderColor: resolvedStyles.snap.borderColor,
                   backgroundColor: resolvedStyles.snap.backgroundColor,
-                  zIndex: zCounter - 1,
+                  zIndex: guideZ,
                 },
               ]}
             />

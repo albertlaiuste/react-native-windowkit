@@ -191,7 +191,6 @@ describe('computeDragHintTarget', () => {
       snap: {
         enabled: true,
         distance: 6,
-        overlap: SNAP_BEHAVIOR_DEFAULTS.overlap,
         visualPreview: true,
       },
     },
@@ -235,7 +234,6 @@ describe('computeResizeHintTarget', () => {
       snap: {
         enabled: true,
         distance: 6,
-        overlap: SNAP_BEHAVIOR_DEFAULTS.overlap,
         visualPreview: true,
       },
     },

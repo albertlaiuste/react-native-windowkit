@@ -168,13 +168,13 @@ export function WindowKitProvider<T extends WindowData>({
     [],
   );
 
-  const focusWindow = useCallback((id: string) => {
+  const raiseWindow = useCallback((id: string, changePin: boolean) => {
     setState((current) => {
       const target = current.windows.find((win) => win.id === id);
       if (!target) return current;
       const effectiveTarget = applyOverride(target, overridesRef.current);
       if (effectiveTarget.alwaysVisible) {
-        if (current.activeId === id) {
+        if (changePin || current.activeId === id) {
           return current;
         }
         return { ...current, activeId: id };
@@ -183,7 +183,11 @@ export function WindowKitProvider<T extends WindowData>({
       const nextZ = current.zCounter + 1;
       const nextWindows = current.windows.map((win) => {
         if (win.id === id) {
-          return { ...win, zIndex: nextZ };
+          return {
+            ...win,
+            zIndex: nextZ,
+            ...(changePin && { alwaysOnTop: !effectiveTarget.alwaysOnTop }),
+          };
         }
 
         return win;
@@ -197,6 +201,15 @@ export function WindowKitProvider<T extends WindowData>({
       };
     });
   }, []);
+
+  const focusWindow = useCallback(
+    (id: string) => raiseWindow(id, false),
+    [raiseWindow],
+  );
+  const togglePin = useCallback(
+    (id: string) => raiseWindow(id, true),
+    [raiseWindow],
+  );
 
   const moveWindow = useCallback((id: string, x: number, y: number) => {
     setState((current) => {
@@ -310,6 +323,7 @@ export function WindowKitProvider<T extends WindowData>({
       actions: {
         setWindows,
         focusWindow,
+        togglePin,
         moveWindow,
         resizeWindow,
         setMode,
@@ -323,6 +337,7 @@ export function WindowKitProvider<T extends WindowData>({
     [
       effectiveWindows,
       focusWindow,
+      togglePin,
       setHintEnabled,
       moveWindow,
       resizeWindow,

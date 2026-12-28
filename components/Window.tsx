@@ -16,10 +16,10 @@ import {
 } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
-  runOnJS,
   useAnimatedStyle,
   useSharedValue,
 } from 'react-native-reanimated';
+import { scheduleOnRN } from 'react-native-worklets';
 import WorkletContext from './WorkletContext';
 import {
   HANDLE_STYLE_DEFAULTS,
@@ -53,9 +53,14 @@ import { type ResolvedWindowStyles } from '../utils/windows';
 
 type WindowProps<T extends WindowData> = {
   window: T;
+  displayZIndex?: number;
+  renderPinButton?: ((window: T, toggle: () => void) => ReactNode) | undefined;
+  onTogglePin?: () => void;
   canvasSize?: CanvasSize | null;
   isActive: boolean;
   isUnlocked: boolean;
+  overlapMask?: string | undefined;
+  onOverlapHover?: ((id: string | null) => void) | undefined;
   onFocus: () => void;
   onMove: (x: number, y: number) => void;
   onResize: (
@@ -86,9 +91,14 @@ type WindowProps<T extends WindowData> = {
 
 function Window<T extends WindowData>({
   window,
+  displayZIndex,
+  renderPinButton,
+  onTogglePin,
   canvasSize,
   isActive,
   isUnlocked,
+  overlapMask,
+  onOverlapHover,
   onFocus,
   onMove,
   onResize,
@@ -187,7 +197,7 @@ function Window<T extends WindowData>({
   let handleBorderColor = componentStyles.handle.borderInactive;
 
   if (isUnlocked) {
-    borderWidth = componentStyles.window.borderWidth ?? 0;
+    borderWidth = mergedWindowStyle.borderWidth ?? 0;
     if (handlesVisible) {
       handleOpacity = componentStyles.handle.activeOpacity;
     }
@@ -206,22 +216,7 @@ function Window<T extends WindowData>({
 
     const { shadowOpacity, shadowRadius, shadowOffset, shadowColor } =
       componentStyles.shadow;
-    const nativeShadow: ViewStyle = {};
-
-    if (shadowOpacity !== undefined) {
-      nativeShadow.shadowOpacity = shadowOpacity;
-    }
-    if (shadowRadius !== undefined) {
-      nativeShadow.shadowRadius = shadowRadius;
-    }
-    if (shadowOffset !== undefined) {
-      nativeShadow.shadowOffset = shadowOffset;
-    }
-    if (shadowColor !== undefined) {
-      nativeShadow.shadowColor = shadowColor;
-    }
-
-    return nativeShadow;
+    return { shadowOpacity, shadowRadius, shadowOffset, shadowColor };
   }, [componentStyles.shadow, shadowEnabled]);
 
   if (isActive) {
@@ -326,7 +321,7 @@ function Window<T extends WindowData>({
           startYSv.value = ySv.value;
           startWidthSv.value = widthSv.value;
           startHeightSv.value = heightSv.value;
-          runOnJS(startInteraction)({
+          scheduleOnRN(startInteraction, {
             type: 'resize',
             id: window.id,
             direction: dir,
@@ -434,14 +429,15 @@ function Window<T extends WindowData>({
               height: finalTarget.window.height,
             });
           }
-          runOnJS(updateInteraction)(null);
-          runOnJS(onResize)({
+          scheduleOnRN(updateInteraction, null);
+          scheduleOnRN(onResize, {
             x: finalTarget?.window.x ?? xSv.value,
             y: finalTarget?.window.y ?? ySv.value,
             width: finalTarget?.window.width ?? widthSv.value,
             height: finalTarget?.window.height ?? heightSv.value,
           });
-          runOnJS(onRelease)(
+          scheduleOnRN(
+            onRelease,
             window.id,
             'resize',
             snapTarget
@@ -507,7 +503,7 @@ function Window<T extends WindowData>({
           startYSv.value = ySv.value;
           startWidthSv.value = widthSv.value;
           startHeightSv.value = heightSv.value;
-          runOnJS(startInteraction)({ type: 'drag', id: window.id });
+          scheduleOnRN(startInteraction, { type: 'drag', id: window.id });
         })
         .onUpdate((event) => {
           const baseWindow =
@@ -557,12 +553,14 @@ function Window<T extends WindowData>({
               height: finalTarget.window.height,
             });
           }
-          runOnJS(updateInteraction)(null);
-          runOnJS(onMove)(
+          scheduleOnRN(updateInteraction, null);
+          scheduleOnRN(
+            onMove,
             finalTarget?.window.x ?? xSv.value,
             finalTarget?.window.y ?? ySv.value,
           );
-          runOnJS(onRelease)(
+          scheduleOnRN(
+            onRelease,
             window.id,
             'drag',
             snapTarget
@@ -631,22 +629,39 @@ function Window<T extends WindowData>({
     ],
   );
 
+  const backgroundColor =
+    mergedWindowStyle.backgroundColor ?? componentStyles.window.backgroundColor;
+  const masked = Platform.OS === 'web' && !!overlapMask;
+
   return (
     <Animated.View
       entering={entering}
       exiting={exiting}
+      onPointerEnter={
+        onOverlapHover
+          ? (event) => {
+              if (event.nativeEvent.pointerType !== 'touch')
+                onOverlapHover(window.id);
+            }
+          : undefined
+      }
+      onPointerLeave={onOverlapHover ? () => onOverlapHover(null) : undefined}
       style={[
         baseStyles.window,
         animatedPositionStyle,
+        !masked && !!overlapMask && { opacity: 0.62 },
         {
-          backgroundColor:
-            mergedWindowStyle.backgroundColor ??
-            componentStyles.window.backgroundColor,
+          backgroundColor: masked ? 'transparent' : backgroundColor,
           borderColor,
           borderWidth,
           borderRadius: mergedWindowStyle.borderRadius,
           ...shadowStyle,
-          zIndex: resolvedWindow.alwaysVisible ? 0 : resolvedWindow.zIndex,
+          // alwaysVisible windows render at the back layer regardless of
+          // their stored zIndex value. The data zIndex is preserved so
+          // toggling alwaysVisible off restores the original stacking.
+          zIndex: resolvedWindow.alwaysVisible
+            ? 0
+            : (displayZIndex ?? resolvedWindow.zIndex),
         },
       ]}>
       <GestureDetector gesture={dragGesture}>
@@ -654,6 +669,7 @@ function Window<T extends WindowData>({
           style={[
             baseStyles.fill,
             baseStyles.clip,
+            masked && ({ mask: overlapMask, backgroundColor } as ViewStyle),
             { borderRadius: mergedWindowStyle.borderRadius },
           ]}>
           {renderContentFn(resolvedWindow as T)}
@@ -714,7 +730,7 @@ function Window<T extends WindowData>({
 
       <View
         pointerEvents={isUnlocked && handlesVisible ? 'box-none' : 'none'}
-        style={baseStyles.handleLayer}>
+        style={StyleSheet.absoluteFill}>
         {borderGestures.map((hitArea) => (
           <GestureDetector
             key={`border-${hitArea.key}`}
@@ -745,6 +761,10 @@ function Window<T extends WindowData>({
           </GestureDetector>
         ))}
       </View>
+      {isUnlocked &&
+        !resolvedWindow.alwaysVisible &&
+        onTogglePin &&
+        renderPinButton?.(window, onTogglePin)}
     </Animated.View>
   );
 }
@@ -766,9 +786,6 @@ const baseStyles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-  },
-  handleLayer: {
-    ...StyleSheet.absoluteFillObject,
   },
   borderHit: {
     position: 'absolute',
@@ -823,6 +840,8 @@ const MemoWindow = memo(
     prev.closeButtonEnabled === next.closeButtonEnabled &&
     prev.onClose === next.onClose &&
     prev.isUnlocked === next.isUnlocked &&
+    prev.overlapMask === next.overlapMask &&
+    prev.onOverlapHover === next.onOverlapHover &&
     prev.isActive === next.isActive &&
     prev.canvasSize?.width === next.canvasSize?.width &&
     prev.canvasSize?.height === next.canvasSize?.height &&
@@ -831,6 +850,10 @@ const MemoWindow = memo(
     prev.window.y === next.window.y &&
     prev.window.width === next.window.width &&
     prev.window.height === next.window.height &&
+    prev.displayZIndex === next.displayZIndex &&
+    prev.renderPinButton === next.renderPinButton &&
+    prev.onTogglePin === next.onTogglePin &&
+    prev.window.alwaysOnTop === next.window.alwaysOnTop &&
     prev.window.zIndex === next.window.zIndex &&
     prev.window.alwaysVisible === next.window.alwaysVisible &&
     prev.window.windowStyle === next.window.windowStyle,
